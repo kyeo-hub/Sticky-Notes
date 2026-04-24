@@ -12,7 +12,14 @@ app.use(cors());
 app.use(express.json());
 
 // Serve static files for web frontend
-app.use(express.static(path.join(__dirname, '../../web/dist')));
+app.use((req, res, next) => {
+  if (req.path === '/admin.html') {
+    res.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
+  }
+  express.static(path.join(__dirname, '../../web/dist'))(req, res, next);
+});
 
 // --- Data Layer ---
 const DATA_DIR = path.join(__dirname, '../../data');
@@ -57,6 +64,10 @@ app.get('/api/notes', async (req, res, next) => {
     // 非管理员默认隐藏被举报的内容
     if (adminKey !== ADMIN_KEY && hidden !== 'true') {
       notes = notes.filter(n => !n.hidden);
+    }
+    // 显式请求隐藏便签时，只返回隐藏的
+    if (hidden === 'true') {
+      notes = notes.filter(n => n.hidden);
     }
 
     if (q) {
@@ -184,9 +195,14 @@ app.put('/api/notes/:id', async (req, res, next) => {
     if (idx === -1) return res.status(404).json({ error: 'Note not found' });
 
     const note = notes[idx];
-    const updates = ['title', 'content', 'image', 'video', 'categoryId', 'color', 'pinned'];
+    const adminKey = req.headers['x-admin-key'];
+    const updates = ['title', 'content', 'image', 'video', 'categoryId', 'color'];
     for (const key of updates) {
       if (req.body[key] !== undefined) note[key] = req.body[key];
+    }
+    // pinned 只能管理员修改
+    if (adminKey === ADMIN_KEY && req.body.pinned !== undefined) {
+      note.pinned = req.body.pinned;
     }
     note.updatedAt = new Date().toISOString();
 
@@ -213,6 +229,16 @@ app.delete('/api/notes/:id', async (req, res, next) => {
 
     const [removed] = notes.splice(idx, 1);
     await writeJSON(NOTES_FILE, notes);
+
+    // 自动清理该便签所属分类（如果分类下已无便签）
+    if (removed.categoryId) {
+      const remaining = notes.filter(n => n.categoryId === removed.categoryId);
+      if (remaining.length === 0) {
+        const categories = await readJSON(CATEGORIES_FILE);
+        await writeJSON(CATEGORIES_FILE, categories.filter(c => c.id !== removed.categoryId));
+      }
+    }
+
     res.json(removed);
   } catch (err) {
     next(err);
@@ -339,6 +365,11 @@ app.delete('/api/categories/:id', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// /admin 重定向到 /admin.html
+app.get('/admin', (_req, res) => {
+  res.redirect('/admin.html');
 });
 
 app.use((_req, res) => {

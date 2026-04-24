@@ -45,19 +45,10 @@
         >
           <span class="cat-dot" :style="{ background: cat.color }"></span>
           <span v-if="!sidebarCollapsed" class="cat-name">{{ cat.name }}（{{ cat.count || 0 }}）</span>
-          <button v-if="!sidebarCollapsed" class="cat-del-btn" @click.stop="deleteCategory(cat)" title="删除分类">✕</button>
         </div>
       </div>
       <div v-if="!sidebarCollapsed" class="sidebar-actions">
         <button class="btn btn-add" @click="openNewNote">+ 新便签</button>
-        <button class="btn btn-cat" @click="showCatForm = true">+ 新分类</button>
-      </div>
-      <!-- Category form -->
-      <div v-if="showCatForm" class="cat-form">
-        <input v-model="newCatName" placeholder="分类名称" />
-        <input v-model="newCatColor" type="color" class="color-input" />
-        <button class="btn btn-sm" @click="addCategory">确定</button>
-        <button class="btn btn-sm btn-cancel" @click="showCatForm = false">取消</button>
       </div>
     </aside>
 
@@ -80,21 +71,13 @@
           <div class="pin">📍</div>
           <div class="note-title">{{ note.title }}</div>
           <div v-if="note.image" class="note-image">
-            <img :src="note.image" :alt="note.title" loading="lazy" @click.stop />
+            <img :src="note.image" :alt="note.title" loading="lazy" />
           </div>
           <div v-if="note.video" class="note-video">
-            <video :src="note.video" controls preload="none" @click.stop></video>
+            <video :src="note.video" controls preload="none"></video>
           </div>
           <div class="note-preview">{{ note.content.substring(0, 80) }}</div>
-          <div class="note-footer">
-            <span v-if="note.pinned" class="pinned-badge">📌</span>
-            <button
-              v-if="note.authorId !== authorId"
-              class="report-btn"
-              @click.stop="reportNote(note)"
-              title="举报"
-            >⚠️</button>
-          </div>
+          <div v-if="note.pinned" class="pinned-badge">📌</div>
         </div>
         <div v-if="loading" class="loading-hint">加载中...</div>
         <div v-else-if="notes.length === 0" class="empty-hint">
@@ -139,29 +122,81 @@
             颜色
             <input v-model="editingNote.color" type="color" class="color-input" />
           </label>
-          <select v-model="editingNote.categoryId" class="cat-select">
-            <option :value="null">无分类</option>
-            <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
-          </select>
-          <button class="btn btn-pin" @click="editingNote.pinned = !editingNote.pinned">
-            {{ editingNote.pinned ? '取消置顶' : '置顶' }}
-          </button>
+          <div class="cat-combo">
+            <select v-model="editingNote.categoryId" class="cat-select" :disabled="!!newCatInput">
+              <option :value="null">无分类</option>
+              <option v-for="cat in categories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
+              <option value="__new__">+ 新建分类...</option>
+            </select>
+            <input
+              v-if="editingNote.categoryId === '__new__' || newCatInput"
+              v-model="newCatInput"
+              class="cat-new-input"
+              placeholder="输入新分类名称"
+              @blur="onNewCatBlur"
+              @keydown.enter="$event.target.blur()"
+              ref="newCatRef"
+            />
+          </div>
           <button class="btn btn-save" @click="saveNote">保存</button>
           <button v-if="!isNew" class="btn btn-delete" @click="deleteNote">删除</button>
         </div>
       </div>
     </div>
+
+    <!-- 只读查看弹窗（别人的便签） -->
+    <div v-if="viewingNote" class="modal-overlay" @click.self="viewingNote = null">
+      <div class="modal modal-view flip-animate" :class="viewFlip" :style="viewCardStyle(viewingNote)">
+        <div class="modal-header">
+          <span class="modal-title-text">{{ viewingNote.title }}</span>
+          <button class="close-btn" @click="viewingNote = null">✕</button>
+        </div>
+        <div class="view-body">
+          <div v-if="viewingNote.image" class="view-media">
+            <img :src="viewingNote.image" :alt="viewingNote.title" @click="openImagePreview(viewingNote.image)" class="view-image" />
+          </div>
+          <div v-if="viewingNote.video" class="view-media">
+            <video :src="viewingNote.video" controls class="view-video"></video>
+          </div>
+          <div class="modal-content modal-content-readonly">{{ viewingNote.content }}</div>
+        </div>
+        <div class="modal-footer">
+          <button class="flip-btn flip-prev" @click="viewPrev" :disabled="notes.findIndex(n=>n.id===viewingNote.id)===0">‹</button>
+          <span class="view-page-hint">{{ notes.findIndex(n=>n.id===viewingNote.id) + 1 }} / {{ notes.length }}</span>
+          <button class="flip-btn flip-next" @click="viewNext" :disabled="notes.findIndex(n=>n.id===viewingNote.id)>=notes.length-1">›</button>
+          <button class="btn btn-report" @click="reportNote(viewingNote)">举报</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 图片预览 -->
+    <div v-if="previewImage" class="image-preview-overlay" @click="previewImage = null">
+      <img :src="previewImage" class="image-preview" />
+    </div>
   </div>
 </template>
 
 <script>
-import { ref, onMounted, nextTick } from 'vue'
+import { ref, onMounted, nextTick, watch } from 'vue'
 
 const API = '/api'
 const NOTE_COLORS = ['#fef08a', '#bbf7d0', '#bfdbfe', '#fecaca', '#e9d5ff', '#fed7aa']
 
 function randomRotation() {
-  return (Math.random() - 0.5) * 6
+  return (Math.random() - 0.5) * 8
+}
+
+// 为每张便签生成稳定的随机角度和微偏移（避免重渲染时抖动）
+const noteStyleCache = new Map()
+function getNoteStyle(note) {
+  if (noteStyleCache.has(note.id)) return noteStyleCache.get(note.id)
+  const style = {
+    '--note-color': note.color,
+    transform: `rotate(${(Math.random() - 0.5) * 8}deg) translateY(${(Math.random() - 0.5) * 6}px)`,
+    '--fold-skew': `${(Math.random() > 0.5 ? 1 : -1) * (2 + Math.random() * 3)}deg`,
+  }
+  noteStyleCache.set(note.id, style)
+  return style
 }
 
 function getOrCreateAuthorId() {
@@ -184,13 +219,14 @@ export default {
     const categories = ref([])
     const dragId = ref(null)
     const dragOverId = ref(null)
+    const previewImage = ref(null)
+    const viewingNote = ref(null)
     const searchQuery = ref('')
     const filterCategory = ref(null)
     const editingNote = ref(null)
     const isNew = ref(false)
-    const showCatForm = ref(false)
-    const newCatName = ref('')
-    const newCatColor = ref('#94a3b8')
+    const newCatInput = ref('')
+    const newCatRef = ref(null)
     const sidebarOpen = ref(false)
     const sidebarCollapsed = ref(false)
     const boardRef = ref(null)
@@ -234,6 +270,10 @@ export default {
       if (el && el.scrollHeight - el.clientHeight < 10) {
         loadNotes(true)
       }
+    }
+
+    function openImagePreview(src) {
+      previewImage.value = src
     }
 
     function onDragStart(e, note) {
@@ -297,14 +337,41 @@ export default {
     }
 
     function noteStyle(note) {
+      return getNoteStyle(note)
+    }
+
+    // 翻页器：在查看弹窗中切换上/下一条
+    const viewFlip = ref('none') // 'prev' | 'next' | 'none'
+    function viewCardStyle(note) {
       return {
-        '--note-color': note.color,
-        transform: `rotate(${randomRotation()}deg)`,
+        borderColor: note.color,
+        '--paper-color': note.color,
+      }
+    }
+    function viewPrev() {
+      const idx = notes.value.findIndex(n => n.id === viewingNote.value.id)
+      if (idx > 0) {
+        viewFlip.value = 'prev'
+        setTimeout(() => {
+          viewingNote.value = { ...notes.value[idx - 1] }
+          viewFlip.value = 'none'
+        }, 200)
+      }
+    }
+    function viewNext() {
+      const idx = notes.value.findIndex(n => n.id === viewingNote.value.id)
+      if (idx < notes.value.length - 1) {
+        viewFlip.value = 'next'
+        setTimeout(() => {
+          viewingNote.value = { ...notes.value[idx + 1] }
+          viewFlip.value = 'none'
+        }, 200)
       }
     }
 
     function openNewNote() {
       isNew.value = true
+      newCatInput.value = ''
       editingNote.value = {
         title: '',
         content: '',
@@ -317,8 +384,15 @@ export default {
     }
 
     function openNote(note) {
-      isNew.value = false
-      editingNote.value = { ...note }
+      // 自己的便签 → 编辑模式
+      if (note.authorId === authorId) {
+        isNew.value = false
+        newCatInput.value = ''
+        editingNote.value = { ...note }
+      } else {
+        // 别人的便签 → 只读查看模式
+        viewingNote.value = { ...note }
+      }
     }
 
     function closeModal() {
@@ -369,41 +443,62 @@ export default {
     async function deleteNote() {
       if (!confirm('确定删除这个便签吗？')) return
       const id = editingNote.value.id
+      const oldCatId = editingNote.value.categoryId
       await fetch(`${API}/notes/${id}`, {
         method: 'DELETE',
         headers: { 'X-Author-Id': authorId },
       })
       notes.value = notes.value.filter(n => n.id !== id)
-      closeModal()
-    }
-
-    async function addCategory() {
-      if (!newCatName.value.trim()) return
-      const res = await fetch(`${API}/categories`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: newCatName.value, color: newCatColor.value }),
-      })
-      const cat = await res.json()
-      categories.value.push(cat)
-      newCatName.value = ''
-      showCatForm.value = false
-    }
-
-    async function deleteCategory(cat) {
-      const count = notes.value.filter(n => n.categoryId === cat.id).length
-      if (count > 0) {
-        alert(`分类「${cat.name}」下还有 ${count} 条便签，请先移除便签的分类`)
-        return
-      }
-      if (!confirm(`确定删除分类「${cat.name}」吗？`)) return
-      await fetch(`${API}/categories/${cat.id}`, { method: 'DELETE' })
-      categories.value = categories.value.filter(c => c.id !== cat.id)
-      if (filterCategory.value === cat.id) {
+      if (filterCategory.value === oldCatId) {
         filterCategory.value = null
         loadNotes()
       }
+      loadCategories()
+      closeModal()
     }
+
+    async function addCategory(name) {
+      if (!name.trim()) return null
+      const colors = ['#94a3b8', '#fb923c', '#a78bfa', '#34d399', '#f472b6', '#60a5fa']
+      const res = await fetch(`${API}/categories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), color: colors[categories.value.length % colors.length] }),
+      })
+      const cat = await res.json()
+      categories.value.push(cat)
+      return cat
+    }
+
+    function onNewCatBlur() {
+      const name = newCatInput.value.trim()
+      if (name) {
+        const exists = categories.value.find(c => c.name === name)
+        if (exists) {
+          editingNote.value.categoryId = exists.id
+        } else {
+          addCategory(name).then(cat => {
+            if (cat) editingNote.value.categoryId = cat.id
+          })
+        }
+      } else {
+        editingNote.value.categoryId = null
+      }
+      newCatInput.value = ''
+    }
+
+    function closeModal() {
+      editingNote.value = null
+      newCatInput.value = ''
+    }
+
+    // 选中"新建分类"时自动聚焦输入框
+    watch(() => editingNote.value?.categoryId, (val) => {
+      if (val === '__new__') {
+        newCatInput.value = ''
+        nextTick(() => newCatRef.value?.focus())
+      }
+    })
 
     onMounted(() => {
       loadNotes()
@@ -412,11 +507,12 @@ export default {
 
     return {
       notes, totalNotes, categories, searchQuery, filterCategory,
-      editingNote, isNew, showCatForm, newCatName, newCatColor,
-      sidebarOpen, sidebarCollapsed, boardRef, loading, noMore, dragId, dragOverId,
-      debouncedSearch, loadNotes, onScroll, noteStyle,
+      editingNote, isNew, newCatInput, newCatRef,
+      sidebarOpen, sidebarCollapsed, boardRef, loading, noMore, dragId, dragOverId, previewImage, viewingNote,
+      debouncedSearch, loadNotes, onScroll, noteStyle, viewPrev, viewNext, viewFlip, viewCardStyle,
       onDragStart, onDragEnd, onDragOver, onDrop,
-      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, deleteCategory, reportNote,
+      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, reportNote,
+      openImagePreview, onNewCatBlur,
     }
   }
 }
@@ -531,19 +627,6 @@ body {
   white-space: nowrap;
 }
 
-.cat-del-btn {
-  background: none;
-  border: none;
-  color: #8b7355;
-  font-size: 12px;
-  cursor: pointer;
-  padding: 2px 4px;
-  flex-shrink: 0;
-}
-.cat-del-btn:hover {
-  color: #c0392b;
-}
-
 .cat-dot {
   width: 12px;
   height: 12px;
@@ -574,21 +657,6 @@ body {
 .btn-pin { background: #e8dcc8; color: #2c1810; }
 .btn-save { background: #a0845c; color: #fff; }
 .btn-delete { background: #c0392b; color: #fff; }
-
-.cat-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.cat-form input {
-  padding: 4px 8px;
-  border: 1px solid #3d2a1a;
-  border-radius: 4px;
-  background: #2c1810;
-  color: #e8dcc8;
-  font-size: 12px;
-}
 
 /* --- Board --- */
 .board {
@@ -625,16 +693,30 @@ body {
 .sticky-note {
   width: 220px;
   min-height: 180px;
-  padding: 28px 16px 16px;
-  background: var(--note-color, #fef08a);
-  border-radius: 2px;
+  padding: 32px 16px 16px;
+  background:
+    linear-gradient(
+      var(--fold-skew, 2deg),
+      transparent 44%,
+      rgba(0,0,0,0.04) 44.5%,
+      rgba(0,0,0,0.02) 46%,
+      transparent 46.5%
+    ),
+    repeating-linear-gradient(
+      transparent 0px, transparent 27px, rgba(0,0,0,0.03) 27px, rgba(0,0,0,0.03) 28px
+    ),
+    var(--note-color, #fef08a);
+  border-radius: 1px;
   box-shadow:
-    2px 3px 8px rgba(0,0,0,0.3),
-    inset 0 0 30px rgba(255,255,255,0.1);
+    2px 3px 10px rgba(0,0,0,0.35),
+    4px 6px 20px rgba(0,0,0,0.15),
+    inset 0 0 40px rgba(255,255,255,0.08);
   cursor: pointer;
   position: relative;
   transition: transform 0.2s, box-shadow 0.2s, z-index 0s;
   z-index: 1;
+  /* 纸张边缘效果 */
+  background-size: 100% 100%, 100% 100%, 100% 100%;
 }
 .sticky-note:hover {
   transform: rotate(0deg) scale(1.08) !important;
@@ -699,25 +781,8 @@ body {
   max-height: 120px;
   border-radius: 4px;
 }
-.note-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 4px;
-}
 .pinned-badge {
   font-size: 14px;
-}
-.report-btn {
-  background: none;
-  border: none;
-  font-size: 12px;
-  cursor: pointer;
-  opacity: 0.5;
-  padding: 0 2px;
-}
-.report-btn:hover {
-  opacity: 1;
 }
 
 .empty-hint {
@@ -843,12 +908,174 @@ body {
   padding: 1px;
 }
 
+/* --- 只读查看弹窗（纸张卡片） --- */
+.modal-view {
+  width: 420px;
+  max-width: 95vw;
+  max-height: 85vh;
+  min-height: 480px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-radius: 3px;
+  border-top: none;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(
+      transparent 0px, transparent 27px, rgba(0,0,0,0.03) 27px, rgba(0,0,0,0.03) 28px
+    ),
+    var(--paper-color, #fff);
+  box-shadow:
+    0 4px 6px rgba(0,0,0,0.15),
+    0 12px 40px rgba(0,0,0,0.25),
+    2px 2px 0 rgba(0,0,0,0.04);
+  border-left: 3px solid;
+}
+.modal-view .modal-header {
+  padding: 20px 20px 0;
+  margin-bottom: 8px;
+}
+.modal-title-text {
+  font-family: 'Caveat', cursive;
+  font-size: 26px;
+  font-weight: 700;
+  color: #2c1810;
+  flex: 1;
+  word-break: break-word;
+}
+.view-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 20px;
+}
+.view-media {
+  margin-bottom: 12px;
+}
+.view-image {
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  border-radius: 4px;
+  cursor: zoom-in;
+  display: block;
+}
+.view-video {
+  width: 100%;
+  max-height: 240px;
+  border-radius: 4px;
+  display: block;
+}
+.modal-content-readonly {
+  min-height: auto;
+  border: none;
+  background: transparent;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 28px;
+  font-size: 15px;
+  color: #333;
+  padding: 0;
+}
+.modal-view .modal-footer {
+  padding: 12px 20px;
+  border-top: 1px solid rgba(0,0,0,0.06);
+  background: rgba(0,0,0,0.02);
+  margin-top: 0;
+  gap: 8px;
+}
+.btn-report {
+  background: transparent;
+  color: #999;
+  border: 1px solid #ddd;
+  margin-left: auto;
+}
+.btn-report:hover {
+  background: #fef2f2;
+  color: #c0392b;
+  border-color: #fca5a5;
+}
+
+/* --- 翻页器 --- */
+.flip-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid #ddd;
+  background: #fff;
+  color: #666;
+  font-size: 20px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.flip-btn:hover:not(:disabled) {
+  background: #f5f5f5;
+  border-color: #a0845c;
+  color: #2c1810;
+}
+.flip-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.flip-animate {
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+.flip-animate.flip-prev {
+  transform: translateX(20px);
+  opacity: 0;
+}
+.flip-animate.flip-next {
+  transform: translateX(-20px);
+  opacity: 0;
+}
+.view-page-hint {
+  font-size: 12px;
+  color: #aaa;
+  user-select: none;
+}
+
 .cat-select {
   padding: 6px 8px;
   border: 1px solid #ddd;
   border-radius: 4px;
   font-size: 13px;
   background: #fff;
+}
+.cat-combo {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cat-new-input {
+  padding: 6px 10px;
+  border: 1px solid #a0845c;
+  border-radius: 4px;
+  font-size: 13px;
+  outline: none;
+  flex: 1;
+  min-width: 0;
+}
+
+/* --- 图片预览 --- */
+.image-preview-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 200;
+  cursor: zoom-out;
+}
+.image-preview {
+  max-width: 90vw;
+  max-height: 90vh;
+  border-radius: 4px;
+  box-shadow: 0 4px 32px rgba(0,0,0,0.5);
 }
 
 /* --- 移动端顶部栏 --- */
@@ -971,6 +1198,14 @@ body {
   }
   .modal-title-input {
     font-size: 22px;
+  }
+  .modal-title-text {
+    font-size: 22px;
+  }
+  .modal-view {
+    width: 95%;
+    min-height: 0;
+    max-height: 90vh;
   }
   .modal-content {
     min-height: 150px;

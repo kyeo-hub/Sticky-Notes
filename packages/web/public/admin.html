@@ -21,6 +21,11 @@
     .admin-header button { padding: 6px 14px; border: none; border-radius: 4px; background: #3d2a1a; color: #e8dcc8; cursor: pointer; font-size: 13px; }
     .admin-header button:hover { background: #4a3525; }
 
+    .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; }
+    .search-box { flex: 1; }
+    .search-box input { width: 100%; padding: 8px 12px; border: 1px solid #3d2a1a; border-radius: 6px; background: #2c1810; color: #e8dcc8; font-size: 14px; outline: none; }
+    .search-box input:focus { border-color: #a0845c; }
+
     .tab-bar { display: flex; gap: 4px; margin-bottom: 16px; }
     .tab { padding: 6px 16px; border-radius: 4px; cursor: pointer; font-size: 14px; background: #3d2a1a; border: none; color: #e8dcc8; }
     .tab.active { background: #a0845c; }
@@ -28,21 +33,24 @@
     .note-list { display: flex; flex-direction: column; gap: 8px; }
     .note-item { display: flex; gap: 12px; padding: 12px; background: #1a0f08; border-radius: 6px; align-items: flex-start; }
     .note-item.hidden-note { opacity: 0.6; border-left: 3px solid #c0392b; }
+    .note-item.pinned-note { border-left: 3px solid #a0845c; }
     .note-body { flex: 1; min-width: 0; }
     .note-item-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
     .note-item-content { font-size: 13px; color: #8b7355; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .note-item-meta { font-size: 11px; color: #665544; margin-top: 4px; }
-    .note-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .note-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
     .note-actions button { padding: 4px 10px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; }
     .btn-restore { background: #27ae60; color: #fff; }
     .btn-delete { background: #c0392b; color: #fff; }
+    .btn-pin { background: #a0845c; color: #fff; }
+    .btn-unpin { background: #665544; color: #e8dcc8; }
     .empty { color: #8b7355; text-align: center; padding: 40px; }
   </style>
 </head>
 <body>
   <div id="login" class="login">
     <div class="login-box">
-      <h2>🔒 管理后台</h2>
+      <h2>管理后台</h2>
       <input type="password" id="pwd" placeholder="输入管理密码" @keydown="if(event.key==='Enter')login()">
       <button onclick="login()">登录</button>
       <div id="login-error" class="error" style="display:none"></div>
@@ -50,8 +58,13 @@
   </div>
   <div id="admin-panel" class="admin" style="display:none">
     <div class="admin-header">
-      <h1>🔒 管理后台</h1>
+      <h1>管理后台</h1>
       <button onclick="logout()">退出</button>
+    </div>
+    <div class="toolbar">
+      <div class="search-box">
+        <input type="text" id="search" placeholder="搜索标题或内容..." oninput="loadNotes()">
+      </div>
     </div>
     <div class="tab-bar">
       <button class="tab active" onclick="switchTab('normal', this)">正常便签</button>
@@ -97,12 +110,27 @@
       document.getElementById('login').style.display = 'none';
       document.getElementById('admin-panel').style.display = 'block';
       loadNotes();
+      updateHiddenCount();
+    }
+
+    async function updateHiddenCount() {
+      try {
+        const res = await fetch(`${API}/notes?hidden=true&limit=1`, {
+          headers: { 'X-Admin-Key': adminKey }
+        });
+        const result = await res.json();
+        document.getElementById('hidden-count').textContent = result.total || 0;
+      } catch {}
     }
 
     async function loadNotes() {
-      const hidden = currentTab === 'hidden' ? 'true' : '';
-      const params = hidden ? `?hidden=true&limit=100` : '?limit=100';
-      const res = await fetch(`${API}/notes${params}`, {
+      const q = document.getElementById('search').value.trim();
+      let params = new URLSearchParams();
+      params.set('limit', '200');
+      if (currentTab === 'hidden') params.set('hidden', 'true');
+      if (q) params.set('q', q);
+      const qs = params.toString() ? `?${params}` : '';
+      const res = await fetch(`${API}/notes${qs}`, {
         headers: { 'X-Admin-Key': adminKey }
       });
       const result = await res.json();
@@ -114,15 +142,19 @@
       const el = document.getElementById('note-list');
       if (notes.length === 0) { el.innerHTML = '<div class="empty">暂无数据</div>'; return; }
       el.innerHTML = notes.map(n => `
-        <div class="note-item ${n.hidden ? 'hidden-note' : ''}">
+        <div class="note-item ${n.hidden ? 'hidden-note' : ''} ${n.pinned ? 'pinned-note' : ''}">
           <div class="note-body">
-            <div class="note-item-title">${esc(n.title)}</div>
-            <div class="note-item-content">${esc(n.content || (n.image ? '[图片]' : '') + (n.video ? '[视频]' : ''))}</div>
+            <div class="note-item-title">${esc(n.title)}${n.pinned ? ' [置顶]' : ''}</div>
+            <div class="note-item-content">${esc(n.content || '')}${n.image ? ' [图片]' : ''}${n.video ? ' [视频]' : ''}</div>
             <div class="note-item-meta">
               ${n.authorId ? '作者: ' + n.authorId : '匿名'} · ${n.reportedCount || 0}次举报 · ${new Date(n.updatedAt).toLocaleString('zh-CN')}
             </div>
           </div>
           <div class="note-actions">
+            ${!n.hidden ? (n.pinned
+              ? `<button class="btn-unpin" onclick="togglePin('${n.id}', false)">取消置顶</button>`
+              : `<button class="btn-pin" onclick="togglePin('${n.id}', true)">置顶</button>`
+            ) : ''}
             ${n.hidden ? `<button class="btn-restore" onclick="restore('${n.id}')">恢复</button>` : ''}
             <button class="btn-delete" onclick="del('${n.id}')">删除</button>
           </div>
@@ -140,11 +172,22 @@
     async function del(id) {
       if (!confirm('确定删除？')) return;
       await fetch(`${API}/notes/${id}`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } });
+      updateHiddenCount();
       loadNotes();
     }
 
     async function restore(id) {
       await fetch(`${API}/notes/${id}/restore`, { method: 'POST', headers: { 'X-Admin-Key': adminKey } });
+      updateHiddenCount();
+      loadNotes();
+    }
+
+    async function togglePin(id, pinned) {
+      await fetch(`${API}/notes/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', 'X-Admin-Key': adminKey },
+        body: JSON.stringify({ pinned })
+      });
       loadNotes();
     }
 
