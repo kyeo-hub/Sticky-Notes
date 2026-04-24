@@ -3,7 +3,7 @@
     <!-- 移动端顶部栏 -->
     <header class="mobile-header">
       <button class="menu-btn" @click="sidebarOpen = !sidebarOpen">☰</button>
-      <h1 class="mobile-logo">📌 便签贴</h1>
+      <h1 class="mobile-logo">📌 毛毡板</h1>
       <button class="btn btn-add-mobile" @click="openNewNote">+</button>
     </header>
 
@@ -13,7 +13,7 @@
     <!-- Sidebar -->
     <aside class="sidebar" :class="{ open: sidebarOpen, collapsed: sidebarCollapsed }">
       <div class="sidebar-header">
-        <h1 class="logo">📌 便签贴</h1>
+        <h1 class="logo">📌 毛毡板</h1>
         <button class="collapse-btn" @click="sidebarCollapsed = !sidebarCollapsed">
           {{ sidebarCollapsed ? '»' : '«' }}
         </button>
@@ -79,8 +79,22 @@
         >
           <div class="pin">📍</div>
           <div class="note-title">{{ note.title }}</div>
+          <div v-if="note.image" class="note-image">
+            <img :src="note.image" :alt="note.title" loading="lazy" @click.stop />
+          </div>
+          <div v-if="note.video" class="note-video">
+            <video :src="note.video" controls preload="none" @click.stop></video>
+          </div>
           <div class="note-preview">{{ note.content.substring(0, 80) }}</div>
-          <div v-if="note.pinned" class="pinned-badge">📌</div>
+          <div class="note-footer">
+            <span v-if="note.pinned" class="pinned-badge">📌</span>
+            <button
+              v-if="note.authorId !== authorId"
+              class="report-btn"
+              @click.stop="reportNote(note)"
+              title="举报"
+            >⚠️</button>
+          </div>
         </div>
         <div v-if="loading" class="loading-hint">加载中...</div>
         <div v-else-if="notes.length === 0" class="empty-hint">
@@ -106,6 +120,20 @@
           class="modal-content"
           placeholder="写下你的想法..."
         ></textarea>
+        <div class="modal-media">
+          <input
+            v-model="editingNote.image"
+            class="media-input"
+            placeholder="图片链接（可选）"
+            @click.stop
+          />
+          <input
+            v-model="editingNote.video"
+            class="media-input"
+            placeholder="视频链接（可选）"
+            @click.stop
+          />
+        </div>
         <div class="modal-footer">
           <label class="color-picker-label">
             颜色
@@ -135,6 +163,18 @@ const NOTE_COLORS = ['#fef08a', '#bbf7d0', '#bfdbfe', '#fecaca', '#e9d5ff', '#fe
 function randomRotation() {
   return (Math.random() - 0.5) * 6
 }
+
+function getOrCreateAuthorId() {
+  const key = 'corkboard_author_id'
+  let id = localStorage.getItem(key)
+  if (!id) {
+    id = 'anon_' + Math.random().toString(36).substring(2, 10) + Date.now().toString(36)
+    localStorage.setItem(key, id)
+  }
+  return id
+}
+
+const authorId = getOrCreateAuthorId()
 
 export default {
   name: 'App',
@@ -268,6 +308,8 @@ export default {
       editingNote.value = {
         title: '',
         content: '',
+        image: '',
+        video: '',
         categoryId: filterCategory.value,
         color: NOTE_COLORS[Math.floor(Math.random() * NOTE_COLORS.length)],
         pinned: false,
@@ -290,15 +332,15 @@ export default {
       if (isNew.value) {
         const res = await fetch(`${API}/notes`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(n),
+          headers: { 'Content-Type': 'application/json', 'X-Author-Id': authorId },
+          body: JSON.stringify({ ...n, authorId }),
         })
         const created = await res.json()
         notes.value.unshift(created)
       } else {
         const res = await fetch(`${API}/notes/${n.id}`, {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Author-Id': authorId },
           body: JSON.stringify(n),
         })
         const updated = await res.json()
@@ -308,10 +350,29 @@ export default {
       closeModal()
     }
 
+    async function reportNote(note) {
+      if (!confirm('确定举报这条内容吗？')) return
+      try {
+        const res = await fetch(`${API}/notes/${note.id}/report`, { method: 'POST' })
+        const result = await res.json()
+        if (result.hidden) {
+          notes.value = notes.value.filter(n => n.id !== note.id)
+          alert('该内容已被隐藏')
+        } else {
+          alert('举报成功')
+        }
+      } catch (e) {
+        alert('举报失败')
+      }
+    }
+
     async function deleteNote() {
       if (!confirm('确定删除这个便签吗？')) return
       const id = editingNote.value.id
-      await fetch(`${API}/notes/${id}`, { method: 'DELETE' })
+      await fetch(`${API}/notes/${id}`, {
+        method: 'DELETE',
+        headers: { 'X-Author-Id': authorId },
+      })
       notes.value = notes.value.filter(n => n.id !== id)
       closeModal()
     }
@@ -355,7 +416,7 @@ export default {
       sidebarOpen, sidebarCollapsed, boardRef, loading, noMore, dragId, dragOverId,
       debouncedSearch, loadNotes, onScroll, noteStyle,
       onDragStart, onDragEnd, onDragOver, onDrop,
-      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, deleteCategory,
+      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, deleteCategory, reportNote,
     }
   }
 }
@@ -617,11 +678,46 @@ body {
   word-break: break-word;
 }
 
+.note-image {
+  margin: 6px 0;
+  border-radius: 4px;
+  overflow: hidden;
+  max-height: 120px;
+}
+.note-image img {
+  width: 100%;
+  height: auto;
+  max-height: 120px;
+  object-fit: cover;
+  display: block;
+}
+.note-video {
+  margin: 6px 0;
+}
+.note-video video {
+  width: 100%;
+  max-height: 120px;
+  border-radius: 4px;
+}
+.note-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 4px;
+}
 .pinned-badge {
-  position: absolute;
-  top: 8px;
-  right: 8px;
   font-size: 14px;
+}
+.report-btn {
+  background: none;
+  border: none;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.5;
+  padding: 0 2px;
+}
+.report-btn:hover {
+  opacity: 1;
 }
 
 .empty-hint {
@@ -702,6 +798,25 @@ body {
   font-family: inherit;
 }
 .modal-content:focus { border-color: #a0845c; }
+
+.modal-media {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.media-input {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #eee;
+  border-radius: 4px;
+  font-size: 13px;
+  outline: none;
+  color: #666;
+}
+.media-input:focus {
+  border-color: #a0845c;
+}
 
 .modal-footer {
   display: flex;

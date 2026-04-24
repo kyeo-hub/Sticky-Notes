@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "便签贴",
+  "name": "毛毡板",
   "version": "1.0.0",
   "description": "快速保存便签，与便签墙同步",
   "permissions": ["contextMenus", "activeTab"],

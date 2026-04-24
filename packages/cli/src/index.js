@@ -181,7 +181,7 @@ program
 
 program
   .name('sticky')
-  .description('便签贴 CLI 工具')
+  .description('毛毡板 CLI 工具')
   .version('1.0.0');
 
 program.addCommand(noteCmd);

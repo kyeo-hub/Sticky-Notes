@@ -1,7 +1,7 @@
 {
-  "name": "便签贴",
-  "short_name": "便签贴",
-  "description": "简洁的便签贴应用，记录你的想法",
+  "name": "毛毡板",
+  "short_name": "毛毡板",
+  "description": "简洁的毛毡板应用，记录你的想法",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#2c1810",

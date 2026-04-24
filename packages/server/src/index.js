@@ -6,6 +6,7 @@ const { nanoid } = require('nanoid');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const ADMIN_KEY = process.env.ADMIN_KEY || 'corkboard2026';
 
 app.use(cors());
 app.use(express.json());
@@ -49,8 +50,14 @@ async function writeJSON(filePath, data) {
 
 app.get('/api/notes', async (req, res, next) => {
   try {
-    const { q, cat, pinned, limit, offset } = req.query;
+    const { q, cat, pinned, limit, offset, hidden } = req.query;
+    const adminKey = req.headers['x-admin-key'];
     let notes = await readJSON(NOTES_FILE);
+
+    // 非管理员默认隐藏被举报的内容
+    if (adminKey !== ADMIN_KEY && hidden !== 'true') {
+      notes = notes.filter(n => !n.hidden);
+    }
 
     if (q) {
       const keyword = q.toLowerCase();
@@ -86,18 +93,48 @@ app.get('/api/notes', async (req, res, next) => {
   }
 });
 
+// 频率限制：同一 authorId 每分钟最多 5 条
+const rateLimitMap = new Map();
+function checkRateLimit(authorId) {
+  const now = Date.now();
+  const record = rateLimitMap.get(authorId);
+  if (!record || now - record.resetAt > 60000) {
+    rateLimitMap.set(authorId, { count: 1, resetAt: now });
+    return true;
+  }
+  if (record.count >= 5) return false;
+  record.count++;
+  return true;
+}
+// 每小时清理一次过期记录
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, val] of rateLimitMap) {
+    if (now - val.resetAt > 60000) rateLimitMap.delete(key);
+  }
+}, 3600000);
+
 app.post('/api/notes', async (req, res, next) => {
   try {
+    const aid = req.body.authorId || req.ip;
+    if (!checkRateLimit(aid)) {
+      return res.status(429).json({ error: '操作太频繁，请稍后再试' });
+    }
     const notes = await readJSON(NOTES_FILE);
     const now = new Date().toISOString();
     const note = {
       id: nanoid(10),
       title: req.body.title || '无标题',
       content: req.body.content || '',
+      image: req.body.image || null,
+      video: req.body.video || null,
       categoryId: req.body.categoryId || null,
       color: req.body.color || '#fef08a',
       pinned: !!req.body.pinned,
       order: notes.length,
+      authorId: req.body.authorId || null,
+      reportedCount: 0,
+      hidden: false,
       createdAt: now,
       updatedAt: now,
     };
@@ -147,7 +184,7 @@ app.put('/api/notes/:id', async (req, res, next) => {
     if (idx === -1) return res.status(404).json({ error: 'Note not found' });
 
     const note = notes[idx];
-    const updates = ['title', 'content', 'categoryId', 'color', 'pinned'];
+    const updates = ['title', 'content', 'image', 'video', 'categoryId', 'color', 'pinned'];
     for (const key of updates) {
       if (req.body[key] !== undefined) note[key] = req.body[key];
     }
@@ -166,11 +203,66 @@ app.delete('/api/notes/:id', async (req, res, next) => {
     const idx = notes.findIndex(n => n.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: 'Note not found' });
 
+    const note = notes[idx];
+    const authorId = req.headers['x-author-id'];
+    const adminKey = req.headers['x-admin-key'];
+    // 权限检查：作者本人或管理员可删除
+    if (note.authorId && note.authorId !== authorId && adminKey !== ADMIN_KEY) {
+      return res.status(403).json({ error: '无权删除此便签' });
+    }
+
     const [removed] = notes.splice(idx, 1);
     await writeJSON(NOTES_FILE, notes);
     res.json(removed);
   } catch (err) {
     next(err);
+  }
+});
+
+// 举报便签
+app.post('/api/notes/:id/report', async (req, res, next) => {
+  try {
+    const notes = await readJSON(NOTES_FILE);
+    const idx = notes.findIndex(n => n.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Note not found' });
+
+    notes[idx].reportedCount = (notes[idx].reportedCount || 0) + 1;
+    // 3次举报自动隐藏
+    if (notes[idx].reportedCount >= 3) {
+      notes[idx].hidden = true;
+    }
+    await writeJSON(NOTES_FILE, notes);
+    res.json({ reported: notes[idx].reportedCount, hidden: notes[idx].hidden });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 管理员恢复便签
+app.post('/api/notes/:id/restore', async (req, res, next) => {
+  try {
+    const adminKey = req.headers['x-admin-key'];
+    if (adminKey !== ADMIN_KEY) return res.status(403).json({ error: '无管理员权限' });
+
+    const notes = await readJSON(NOTES_FILE);
+    const idx = notes.findIndex(n => n.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Note not found' });
+
+    notes[idx].hidden = false;
+    notes[idx].reportedCount = 0;
+    await writeJSON(NOTES_FILE, notes);
+    res.json(notes[idx]);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 管理员验证
+app.post('/api/admin/verify', (req, res) => {
+  if (req.body.key === ADMIN_KEY) {
+    res.json({ ok: true });
+  } else {
+    res.status(403).json({ error: '密码错误' });
   }
 });
 

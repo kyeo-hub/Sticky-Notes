@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>毛毡板 - 管理后台</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Segoe UI', system-ui, sans-serif; background: #2c1810; color: #e8dcc8; min-height: 100vh; }
+    .login { display: flex; align-items: center; justify-content: center; min-height: 100vh; }
+    .login-box { background: #1a0f08; padding: 32px; border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4); width: 320px; }
+    .login-box h2 { text-align: center; margin-bottom: 20px; }
+    .login-box input { width: 100%; padding: 10px; border: 1px solid #3d2a1a; border-radius: 6px; background: #2c1810; color: #e8dcc8; font-size: 14px; margin-bottom: 12px; outline: none; }
+    .login-box button { width: 100%; padding: 10px; border: none; border-radius: 6px; background: #a0845c; color: #fff; font-size: 14px; cursor: pointer; }
+    .login-box button:hover { opacity: 0.85; }
+    .error { color: #c0392b; font-size: 13px; text-align: center; margin-top: 8px; }
+
+    .admin { padding: 24px; max-width: 1200px; margin: 0 auto; }
+    .admin-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .admin-header h1 { font-size: 20px; }
+    .admin-header button { padding: 6px 14px; border: none; border-radius: 4px; background: #3d2a1a; color: #e8dcc8; cursor: pointer; font-size: 13px; }
+    .admin-header button:hover { background: #4a3525; }
+
+    .tab-bar { display: flex; gap: 4px; margin-bottom: 16px; }
+    .tab { padding: 6px 16px; border-radius: 4px; cursor: pointer; font-size: 14px; background: #3d2a1a; border: none; color: #e8dcc8; }
+    .tab.active { background: #a0845c; }
+
+    .note-list { display: flex; flex-direction: column; gap: 8px; }
+    .note-item { display: flex; gap: 12px; padding: 12px; background: #1a0f08; border-radius: 6px; align-items: flex-start; }
+    .note-item.hidden-note { opacity: 0.6; border-left: 3px solid #c0392b; }
+    .note-body { flex: 1; min-width: 0; }
+    .note-item-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+    .note-item-content { font-size: 13px; color: #8b7355; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .note-item-meta { font-size: 11px; color: #665544; margin-top: 4px; }
+    .note-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .note-actions button { padding: 4px 10px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; }
+    .btn-restore { background: #27ae60; color: #fff; }
+    .btn-delete { background: #c0392b; color: #fff; }
+    .empty { color: #8b7355; text-align: center; padding: 40px; }
+  </style>
+</head>
+<body>
+  <div id="login" class="login">
+    <div class="login-box">
+      <h2>🔒 管理后台</h2>
+      <input type="password" id="pwd" placeholder="输入管理密码" @keydown="if(event.key==='Enter')login()">
+      <button onclick="login()">登录</button>
+      <div id="login-error" class="error" style="display:none"></div>
+    </div>
+  </div>
+  <div id="admin-panel" class="admin" style="display:none">
+    <div class="admin-header">
+      <h1>🔒 管理后台</h1>
+      <button onclick="logout()">退出</button>
+    </div>
+    <div class="tab-bar">
+      <button class="tab active" onclick="switchTab('normal', this)">正常便签</button>
+      <button class="tab" onclick="switchTab('hidden', this)">已隐藏 (<span id="hidden-count">0</span>)</button>
+    </div>
+    <div id="note-list" class="note-list"></div>
+  </div>
+  <script>
+    const API = '/api';
+    let adminKey = sessionStorage.getItem('admin_key');
+    let currentTab = 'normal';
+
+    if (adminKey) showPanel();
+
+    async function login() {
+      const pwd = document.getElementById('pwd').value;
+      const err = document.getElementById('login-error');
+      try {
+        const res = await fetch(`${API}/admin/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: pwd })
+        });
+        if (res.ok) {
+          adminKey = pwd;
+          sessionStorage.setItem('admin_key', pwd);
+          showPanel();
+        } else {
+          err.textContent = '密码错误';
+          err.style.display = 'block';
+        }
+      } catch { err.textContent = '连接失败'; err.style.display = 'block'; }
+    }
+
+    function logout() {
+      adminKey = null;
+      sessionStorage.removeItem('admin_key');
+      document.getElementById('admin-panel').style.display = 'none';
+      document.getElementById('login').style.display = 'flex';
+    }
+
+    function showPanel() {
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('admin-panel').style.display = 'block';
+      loadNotes();
+    }
+
+    async function loadNotes() {
+      const hidden = currentTab === 'hidden' ? 'true' : '';
+      const params = hidden ? `?hidden=true&limit=100` : '?limit=100';
+      const res = await fetch(`${API}/notes${params}`, {
+        headers: { 'X-Admin-Key': adminKey }
+      });
+      const result = await res.json();
+      const notes = result.data || result;
+      renderNotes(notes);
+    }
+
+    function renderNotes(notes) {
+      const el = document.getElementById('note-list');
+      if (notes.length === 0) { el.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+      el.innerHTML = notes.map(n => `
+        <div class="note-item ${n.hidden ? 'hidden-note' : ''}">
+          <div class="note-body">
+            <div class="note-item-title">${esc(n.title)}</div>
+            <div class="note-item-content">${esc(n.content || (n.image ? '[图片]' : '') + (n.video ? '[视频]' : ''))}</div>
+            <div class="note-item-meta">
+              ${n.authorId ? '作者: ' + n.authorId : '匿名'} · ${n.reportedCount || 0}次举报 · ${new Date(n.updatedAt).toLocaleString('zh-CN')}
+            </div>
+          </div>
+          <div class="note-actions">
+            ${n.hidden ? `<button class="btn-restore" onclick="restore('${n.id}')">恢复</button>` : ''}
+            <button class="btn-delete" onclick="del('${n.id}')">删除</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function switchTab(tab, btn) {
+      currentTab = tab;
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      btn.classList.add('active');
+      loadNotes();
+    }
+
+    async function del(id) {
+      if (!confirm('确定删除？')) return;
+      await fetch(`${API}/notes/${id}`, { method: 'DELETE', headers: { 'X-Admin-Key': adminKey } });
+      loadNotes();
+    }
+
+    async function restore(id) {
+      await fetch(`${API}/notes/${id}/restore`, { method: 'POST', headers: { 'X-Admin-Key': adminKey } });
+      loadNotes();
+    }
+
+    function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+  </script>
+</body>
+</html>
