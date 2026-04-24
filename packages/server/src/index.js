@@ -1,0 +1,273 @@
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs/promises');
+const { nanoid } = require('nanoid');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(cors());
+app.use(express.json());
+
+// Serve static files for web frontend
+app.use(express.static(path.join(__dirname, '../../web/dist')));
+
+// --- Data Layer ---
+const DATA_DIR = path.join(__dirname, '../../data');
+const NOTES_FILE = path.join(DATA_DIR, 'notes.json');
+const CATEGORIES_FILE = path.join(DATA_DIR, 'categories.json');
+
+// Simple write lock using a pending promise
+let writeLock = Promise.resolve();
+
+async function ensureDataDir() {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  for (const file of [NOTES_FILE, CATEGORIES_FILE]) {
+    try {
+      await fs.access(file);
+    } catch {
+      await fs.writeFile(file, '[]', 'utf-8');
+    }
+  }
+}
+
+async function readJSON(filePath) {
+  const data = await fs.readFile(filePath, 'utf-8');
+  return JSON.parse(data);
+}
+
+async function writeJSON(filePath, data) {
+  // Chain writes to avoid concurrent writes
+  writeLock = writeLock.then(async () => {
+    await fs.writeFile(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  });
+  await writeLock;
+}
+
+// --- Notes API ---
+
+app.get('/api/notes', async (req, res, next) => {
+  try {
+    const { q, cat, pinned, limit, offset } = req.query;
+    let notes = await readJSON(NOTES_FILE);
+
+    if (q) {
+      const keyword = q.toLowerCase();
+      notes = notes.filter(n =>
+        n.title.toLowerCase().includes(keyword) ||
+        n.content.toLowerCase().includes(keyword)
+      );
+    }
+    if (cat) {
+      notes = notes.filter(n => n.categoryId === cat);
+    }
+    if (pinned !== undefined) {
+      const isPinned = pinned === 'true';
+      notes = notes.filter(n => n.pinned === isPinned);
+    }
+
+    notes.sort((a, b) => {
+      if (a.pinned !== b.pinned) return b.pinned - a.pinned;
+      const orderA = a.order ?? 0;
+      const orderB = b.order ?? 0;
+      if (orderA !== orderB) return orderA - orderB;
+      return new Date(b.updatedAt) - new Date(a.updatedAt);
+    });
+
+    const total = notes.length;
+    const lim = Math.min(parseInt(limit) || 20, 100);
+    const off = parseInt(offset) || 0;
+    notes = notes.slice(off, off + lim);
+
+    res.json({ data: notes, total });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/notes', async (req, res, next) => {
+  try {
+    const notes = await readJSON(NOTES_FILE);
+    const now = new Date().toISOString();
+    const note = {
+      id: nanoid(10),
+      title: req.body.title || '无标题',
+      content: req.body.content || '',
+      categoryId: req.body.categoryId || null,
+      color: req.body.color || '#fef08a',
+      pinned: !!req.body.pinned,
+      order: notes.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    notes.unshift(note);
+    await writeJSON(NOTES_FILE, notes);
+    res.status(201).json(note);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/api/notes/:id', async (req, res, next) => {
+  try {
+    const notes = await readJSON(NOTES_FILE);
+    const note = notes.find(n => n.id === req.params.id);
+    if (!note) return res.status(404).json({ error: 'Note not found' });
+    res.json(note);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 批量更新便签排序（必须在 /api/notes/:id 之前）
+app.put('/api/notes/reorder', async (req, res, next) => {
+  try {
+    const { ids } = req.body;
+    if (!Array.isArray(ids)) return res.status(400).json({ error: 'ids array required' });
+    const notes = await readJSON(NOTES_FILE);
+    const idOrderMap = {};
+    ids.forEach((id, i) => { idOrderMap[id] = i; });
+    for (const note of notes) {
+      if (idOrderMap[note.id] !== undefined) {
+        note.order = idOrderMap[note.id];
+      }
+    }
+    await writeJSON(NOTES_FILE, notes);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/notes/:id', async (req, res, next) => {
+  try {
+    const notes = await readJSON(NOTES_FILE);
+    const idx = notes.findIndex(n => n.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Note not found' });
+
+    const note = notes[idx];
+    const updates = ['title', 'content', 'categoryId', 'color', 'pinned'];
+    for (const key of updates) {
+      if (req.body[key] !== undefined) note[key] = req.body[key];
+    }
+    note.updatedAt = new Date().toISOString();
+
+    await writeJSON(NOTES_FILE, notes);
+    res.json(note);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/notes/:id', async (req, res, next) => {
+  try {
+    const notes = await readJSON(NOTES_FILE);
+    const idx = notes.findIndex(n => n.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Note not found' });
+
+    const [removed] = notes.splice(idx, 1);
+    await writeJSON(NOTES_FILE, notes);
+    res.json(removed);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// --- Categories API ---
+
+app.get('/api/categories', async (_req, res, next) => {
+  try {
+    const categories = await readJSON(CATEGORIES_FILE);
+    const notes = await readJSON(NOTES_FILE);
+    const catCounts = {};
+    for (const n of notes) {
+      if (n.categoryId) catCounts[n.categoryId] = (catCounts[n.categoryId] || 0) + 1;
+    }
+    const result = categories.map(c => ({ ...c, count: catCounts[c.id] || 0 }));
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/categories', async (req, res, next) => {
+  try {
+    const categories = await readJSON(CATEGORIES_FILE);
+    const category = {
+      id: nanoid(10),
+      name: req.body.name || '未命名',
+      color: req.body.color || '#94a3b8',
+    };
+    categories.push(category);
+    await writeJSON(CATEGORIES_FILE, categories);
+    res.status(201).json(category);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.put('/api/categories/:id', async (req, res, next) => {
+  try {
+    const categories = await readJSON(CATEGORIES_FILE);
+    const idx = categories.findIndex(c => c.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Category not found' });
+
+    const cat = categories[idx];
+    if (req.body.name !== undefined) cat.name = req.body.name;
+    if (req.body.color !== undefined) cat.color = req.body.color;
+
+    await writeJSON(CATEGORIES_FILE, categories);
+    res.json(cat);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/categories/:id', async (req, res, next) => {
+  try {
+    const categories = await readJSON(CATEGORIES_FILE);
+    const idx = categories.findIndex(c => c.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Category not found' });
+
+    const [removed] = categories.splice(idx, 1);
+    await writeJSON(CATEGORIES_FILE, categories);
+
+    const notes = await readJSON(NOTES_FILE);
+    let changed = false;
+    for (const note of notes) {
+      if (note.categoryId === req.params.id) {
+        note.categoryId = null;
+        changed = true;
+      }
+    }
+    if (changed) await writeJSON(NOTES_FILE, notes);
+
+    res.json(removed);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.use((_req, res) => {
+  res.sendFile(path.join(__dirname, '../../web/dist/index.html'));
+});
+
+// Error handler
+app.use((err, _req, res, _next) => {
+  console.error('Server error:', err);
+  res.status(500).json({ error: err.message });
+});
+
+// --- Start ---
+async function main() {
+  await ensureDataDir();
+  app.listen(PORT, () => {
+    console.log(`Sticky Note server running at http://localhost:${PORT}`);
+  });
+}
+
+main().catch(err => {
+  console.error('Failed to start:', err);
+  process.exit(1);
+});

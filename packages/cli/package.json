@@ -1,0 +1,10 @@
+{
+  "name": "@sticky-note/cli",
+  "version": "1.0.0",
+  "bin": {
+    "sticky": "src/index.js"
+  },
+  "dependencies": {
+    "commander": "^14.0.0"
+  }
+}

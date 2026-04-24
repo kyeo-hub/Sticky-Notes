@@ -1,0 +1,15 @@
+{
+  "name": "sticky-note",
+  "version": "1.0.0",
+  "private": true,
+  "description": "便签贴 - Sticky Note Wall",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=packages/server",
+    "cli": "node packages/cli/src/index.js",
+    "build:web": "npm run build --workspace=packages/web",
+    "build:cli": "npm run build --workspace=packages/cli"
+  }
+}

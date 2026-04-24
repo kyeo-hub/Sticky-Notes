@@ -1,0 +1,15 @@
+{
+  "name": "@sticky-note/server",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "node src/index.js",
+    "start": "node src/index.js"
+  },
+  "dependencies": {
+    "@sticky-note/shared": "1.0.0",
+    "express": "^5.1.0",
+    "nanoid": "^5.1.5",
+    "cors": "^2.8.5"
+  }
+}
