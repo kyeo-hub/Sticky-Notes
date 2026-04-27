@@ -1,0 +1,20 @@
+name = "sticky-note"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# KV 命名空间绑定
+[[kv_namespaces]]
+binding = "NOTES_KV"
+id = "你的 KV namespace id"
+
+# 环境变量
+[vars]
+ADMIN_KEY = "corkboard2026"
+
+# 静态资源（前端构建产物）
+[assets]
+directory = "./static"
+
+# 开发环境
+[dev]
+port = 8787
