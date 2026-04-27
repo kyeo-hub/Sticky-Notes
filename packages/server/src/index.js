@@ -283,6 +283,60 @@ app.post('/api/notes/:id/restore', async (req, res, next) => {
   }
 });
 
+// 解析短链接（如 b23.tv）获取真实 URL
+app.get('/api/resolve-url', async (req, res, next) => {
+  try {
+    const { url } = req.query;
+    if (!url) return res.status(400).json({ error: '缺少 url 参数' });
+
+    const parsed = new URL(url);
+    // 仅允许解析 b23.tv 短链接
+    if (parsed.host !== 'b23.tv') {
+      return res.json({ url });
+    }
+
+    const resolved = await new Promise((resolve, reject) => {
+      const mod = parsed.protocol === 'https:' ? require('https') : require('http');
+      const req = mod.get(url, {
+        timeout: 5000,
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+      }, (resp) => {
+        // 302 重定向 → 取 location header
+        if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location) {
+          resolve(resp.headers.location);
+          resp.resume();
+          return;
+        }
+        // 读取 body，兼容多种返回格式
+        let body = '';
+        resp.on('data', chunk => body += chunk);
+        resp.on('end', () => {
+          // JSON 格式：{ code: 0, data: "real_url" }
+          try {
+            const data = JSON.parse(body);
+            if (data.code === 0 && data.data) {
+              resolve(data.data);
+              return;
+            }
+          } catch {}
+          // HTML 格式：<a href="real_url">Found</a>
+          const hrefMatch = body.match(/href="(https?:\/\/[^"]+)"/);
+          if (hrefMatch) {
+            resolve(hrefMatch[1]);
+            return;
+          }
+          resolve(url);
+        });
+      }).on('error', reject);
+      req.on('timeout', () => { req.destroy(); resolve(url); });
+    });
+
+    res.json({ url: resolved });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 管理员验证
 app.post('/api/admin/verify', (req, res) => {
   if (req.body.key === ADMIN_KEY) {

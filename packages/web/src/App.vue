@@ -74,7 +74,10 @@
             <img :src="note.image" :alt="note.title" loading="lazy" />
           </div>
           <div v-if="note.video" class="note-video">
-            <video :src="note.video" controls preload="none"></video>
+            <template v-if="parseVideoEmbed(note.video)">
+              <div class="video-badge">视频</div>
+            </template>
+            <video v-else :src="note.video" controls preload="none"></video>
           </div>
           <div class="note-preview">{{ note.content.substring(0, 80) }}</div>
           <div v-if="note.pinned" class="pinned-badge">📌</div>
@@ -115,6 +118,7 @@
             class="media-input"
             placeholder="视频链接（可选）"
             @click.stop
+            @paste="onVideoPaste"
           />
         </div>
         <div class="modal-footer">
@@ -156,7 +160,17 @@
             <img :src="viewingNote.image" :alt="viewingNote.title" @click="openImagePreview(viewingNote.image)" class="view-image" />
           </div>
           <div v-if="viewingNote.video" class="view-media">
-            <video :src="viewingNote.video" controls class="view-video"></video>
+            <template v-if="parseVideoEmbed(viewingNote.video)">
+              <iframe :src="parseVideoEmbed(viewingNote.video)" class="view-iframe" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
+            </template>
+            <template v-else-if="isB23Url(viewingNote.video)">
+              <template v-if="resolvedB23Url">
+                <iframe :src="parseVideoEmbed(resolvedB23Url)" class="view-iframe" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
+              </template>
+              <a v-else-if="b23Failed" :href="viewingNote.video" target="_blank" rel="noopener" class="view-b23-link">{{ viewingNote.video }}</a>
+              <div v-else class="view-b23-loading">解析链接中...</div>
+            </template>
+            <video v-else :src="viewingNote.video" controls class="view-video"></video>
           </div>
           <div class="modal-content modal-content-readonly">{{ viewingNote.content }}</div>
         </div>
@@ -211,6 +225,50 @@ function getOrCreateAuthorId() {
 
 const authorId = getOrCreateAuthorId()
 
+// 解析视频嵌入：B站链接转 iframe，其他返回 null
+function parseVideoEmbed(url) {
+  if (!url) return null
+  try {
+    const u = new URL(url)
+    // 直接就是嵌入地址
+    if (u.host === 'player.bilibili.com') return url
+    // 标准链接 bilibili.com/video/BVxxxxx 或 /video/avxxxxx
+    if (u.host.includes('bilibili.com')) {
+      const bvMatch = u.pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/)
+      if (bvMatch) return `https://player.bilibili.com/player.html?bvid=${bvMatch[1]}&high_quality=1&autoplay=0`
+      const avMatch = u.pathname.match(/\/video\/av(\d+)/)
+      if (avMatch) return `https://player.bilibili.com/player.html?aid=${avMatch[1]}&high_quality=1&autoplay=0`
+    }
+  } catch {}
+  return null
+}
+
+// 判断是否为 b23.tv 短链接
+function isB23Url(url) {
+  try {
+    const u = new URL(url)
+    return u.host === 'b23.tv'
+  } catch {}
+  return false
+}
+
+// 从粘贴文本中提取视频链接（兼容B站分享剪贴板格式如 "标题 https://..."）
+function extractVideoUrl(text) {
+  const urlMatch = text.match(/(https?:\/\/[^\s<>"']+)/)
+  if (urlMatch) return urlMatch[1].trim()
+  return null
+}
+
+function onVideoPaste(e) {
+  const text = (e.clipboardData || window.clipboardData).getData('text')
+  const url = extractVideoUrl(text)
+  if (url && url !== text.trim()) {
+    // 粘贴文本不是纯URL，说明包含标题等额外内容，自动提取URL填入
+    e.preventDefault()
+    editingNote.value.video = url
+  }
+}
+
 export default {
   name: 'App',
   setup() {
@@ -221,6 +279,8 @@ export default {
     const dragOverId = ref(null)
     const previewImage = ref(null)
     const viewingNote = ref(null)
+    const resolvedB23Url = ref(null)
+    const b23Failed = ref(false)
     const searchQuery = ref('')
     const filterCategory = ref(null)
     const editingNote = ref(null)
@@ -354,6 +414,7 @@ export default {
         viewFlip.value = 'prev'
         setTimeout(() => {
           viewingNote.value = { ...notes.value[idx - 1] }
+          resolveB23Video(viewingNote.value.video)
           viewFlip.value = 'none'
         }, 200)
       }
@@ -364,6 +425,7 @@ export default {
         viewFlip.value = 'next'
         setTimeout(() => {
           viewingNote.value = { ...notes.value[idx + 1] }
+          resolveB23Video(viewingNote.value.video)
           viewFlip.value = 'none'
         }, 200)
       }
@@ -392,6 +454,25 @@ export default {
       } else {
         // 别人的便签 → 只读查看模式
         viewingNote.value = { ...note }
+        resolveB23Video(viewingNote.value.video)
+      }
+    }
+
+    // 解析 b23.tv 短链接为真实B站链接
+    async function resolveB23Video(videoUrl) {
+      resolvedB23Url.value = null
+      b23Failed.value = false
+      if (!videoUrl || !isB23Url(videoUrl)) return
+      try {
+        const res = await fetch(`/api/resolve-url?url=${encodeURIComponent(videoUrl)}`)
+        const data = await res.json()
+        if (data.url && parseVideoEmbed(data.url)) {
+          resolvedB23Url.value = data.url
+        } else {
+          b23Failed.value = true
+        }
+      } catch {
+        b23Failed.value = true
       }
     }
 
@@ -509,10 +590,11 @@ export default {
       notes, totalNotes, categories, searchQuery, filterCategory,
       editingNote, isNew, newCatInput, newCatRef,
       sidebarOpen, sidebarCollapsed, boardRef, loading, noMore, dragId, dragOverId, previewImage, viewingNote,
+      resolvedB23Url, b23Failed,
       debouncedSearch, loadNotes, onScroll, noteStyle, viewPrev, viewNext, viewFlip, viewCardStyle,
       onDragStart, onDragEnd, onDragOver, onDrop,
       openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, reportNote,
-      openImagePreview, onNewCatBlur,
+      openImagePreview, onNewCatBlur, parseVideoEmbed, onVideoPaste,
     }
   }
 }
@@ -958,6 +1040,40 @@ body {
   border-radius: 4px;
   cursor: zoom-in;
   display: block;
+}
+.video-badge {
+  font-size: 12px;
+  color: #a0845c;
+  background: rgba(0,0,0,0.06);
+  padding: 2px 8px;
+  border-radius: 3px;
+  display: inline-block;
+}
+.view-iframe {
+  width: 100%;
+  height: 240px;
+  border-radius: 4px;
+  border: none;
+  display: block;
+}
+.view-b23-link {
+  display: block;
+  padding: 12px;
+  background: rgba(0,0,0,0.04);
+  border-radius: 6px;
+  color: #a0845c;
+  text-decoration: none;
+  font-size: 13px;
+  word-break: break-all;
+}
+.view-b23-link:hover {
+  background: rgba(0,0,0,0.08);
+}
+.view-b23-loading {
+  padding: 12px;
+  text-align: center;
+  color: #999;
+  font-size: 13px;
 }
 .view-video {
   width: 100%;
