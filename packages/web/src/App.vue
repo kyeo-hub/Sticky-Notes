@@ -1,5 +1,5 @@
 <template>
-  <div class="app">
+  <div class="app" @click="ctxMenu.show = false" @contextmenu.prevent>
     <!-- 移动端顶部栏 -->
     <header class="mobile-header">
       <button class="menu-btn" @click="sidebarOpen = !sidebarOpen">☰</button>
@@ -67,6 +67,7 @@
           @dragover.prevent="onDragOver($event, note)"
           @drop="onDrop($event, note)"
           @click="openNote(note)"
+          @contextmenu.prevent="onNoteContext($event, note)"
         >
           <div class="pin">📍</div>
           <div class="note-title">{{ note.title }}</div>
@@ -74,9 +75,15 @@
             <img :src="note.image" :alt="note.title" loading="lazy" />
           </div>
           <div v-if="note.video" class="note-video">
-            <template v-if="parseVideoEmbed(note.video)">
-              <div class="video-badge">视频</div>
-            </template>
+            <iframe
+              v-if="parseVideoEmbed(note.video)"
+              :src="parseVideoEmbed(note.video)"
+              class="note-video-iframe"
+              allow="fullscreen"
+              allowfullscreen
+              frameborder="0"
+              referrerpolicy="no-referrer"
+            ></iframe>
             <video v-else :src="note.video" controls preload="none"></video>
           </div>
           <div class="note-preview">{{ note.content.substring(0, 80) }}</div>
@@ -161,11 +168,11 @@
           </div>
           <div v-if="viewingNote.video" class="view-media">
             <template v-if="parseVideoEmbed(viewingNote.video)">
-              <iframe :src="parseVideoEmbed(viewingNote.video)" class="view-iframe" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
+              <iframe :src="parseVideoEmbed(viewingNote.video)" class="view-iframe" allow="fullscreen" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
             </template>
             <template v-else-if="isB23Url(viewingNote.video)">
               <template v-if="resolvedB23Url">
-                <iframe :src="parseVideoEmbed(resolvedB23Url)" class="view-iframe" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
+                <iframe :src="parseVideoEmbed(resolvedB23Url)" class="view-iframe" allow="fullscreen" allowfullscreen frameborder="0" referrerpolicy="no-referrer"></iframe>
               </template>
               <a v-else-if="b23Failed" :href="viewingNote.video" target="_blank" rel="noopener" class="view-b23-link">{{ viewingNote.video }}</a>
               <div v-else class="view-b23-loading">解析链接中...</div>
@@ -178,9 +185,14 @@
           <button class="flip-btn flip-prev" @click="viewPrev" :disabled="notes.findIndex(n=>n.id===viewingNote.id)===0">‹</button>
           <span class="view-page-hint">{{ notes.findIndex(n=>n.id===viewingNote.id) + 1 }} / {{ notes.length }}</span>
           <button class="flip-btn flip-next" @click="viewNext" :disabled="notes.findIndex(n=>n.id===viewingNote.id)>=notes.length-1">›</button>
-          <button class="btn btn-report" @click="reportNote(viewingNote)">举报</button>
         </div>
       </div>
+    </div>
+
+    <!-- 右键菜单 -->
+    <div v-if="ctxMenu.show" class="ctx-menu" :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }" @click.stop>
+      <button class="ctx-item" @click="ctxAction('edit')" v-if="ctxMenu.isOwn">编辑</button>
+      <button class="ctx-item" @click="ctxAction('report')" v-if="!ctxMenu.isOwn">举报</button>
     </div>
 
     <!-- 图片预览 -->
@@ -235,9 +247,9 @@ function parseVideoEmbed(url) {
     // 标准链接 bilibili.com/video/BVxxxxx 或 /video/avxxxxx
     if (u.host.includes('bilibili.com')) {
       const bvMatch = u.pathname.match(/\/video\/(BV[a-zA-Z0-9]+)/)
-      if (bvMatch) return `https://player.bilibili.com/player.html?bvid=${bvMatch[1]}&high_quality=1&autoplay=0`
+      if (bvMatch) return `https://player.bilibili.com/player.html?isOutside=true&bvid=${bvMatch[1]}&high_quality=1&autoplay=0`
       const avMatch = u.pathname.match(/\/video\/av(\d+)/)
-      if (avMatch) return `https://player.bilibili.com/player.html?aid=${avMatch[1]}&high_quality=1&autoplay=0`
+      if (avMatch) return `https://player.bilibili.com/player.html?isOutside=true&aid=${avMatch[1]}&high_quality=1&autoplay=0`
     }
   } catch {}
   return null
@@ -263,8 +275,8 @@ function onVideoPaste(e) {
   const text = (e.clipboardData || window.clipboardData).getData('text')
   const url = extractVideoUrl(text)
   if (url && url !== text.trim()) {
-    // 粘贴文本不是纯URL，说明包含标题等额外内容，自动提取URL填入
     e.preventDefault()
+    e.target.value = url
     editingNote.value.video = url
   }
 }
@@ -279,6 +291,7 @@ export default {
     const dragOverId = ref(null)
     const previewImage = ref(null)
     const viewingNote = ref(null)
+    const ctxMenu = ref({ show: false, x: 0, y: 0, isOwn: false, note: null })
     const resolvedB23Url = ref(null)
     const b23Failed = ref(false)
     const searchQuery = ref('')
@@ -446,15 +459,24 @@ export default {
     }
 
     function openNote(note) {
-      // 自己的便签 → 编辑模式
-      if (note.authorId === authorId) {
+      viewingNote.value = { ...note }
+      resolveB23Video(viewingNote.value.video)
+    }
+
+    function onNoteContext(e, note) {
+      ctxMenu.value = { show: true, x: e.clientX, y: e.clientY, isOwn: note.authorId === authorId, note }
+    }
+
+    function ctxAction(action) {
+      const note = ctxMenu.value.note
+      ctxMenu.value.show = false
+      if (!note) return
+      if (action === 'edit') {
         isNew.value = false
         newCatInput.value = ''
         editingNote.value = { ...note }
-      } else {
-        // 别人的便签 → 只读查看模式
-        viewingNote.value = { ...note }
-        resolveB23Video(viewingNote.value.video)
+      } else if (action === 'report') {
+        reportNote(note)
       }
     }
 
@@ -590,10 +612,10 @@ export default {
       notes, totalNotes, categories, searchQuery, filterCategory,
       editingNote, isNew, newCatInput, newCatRef,
       sidebarOpen, sidebarCollapsed, boardRef, loading, noMore, dragId, dragOverId, previewImage, viewingNote,
-      resolvedB23Url, b23Failed,
+      resolvedB23Url, b23Failed, ctxMenu,
       debouncedSearch, loadNotes, onScroll, noteStyle, viewPrev, viewNext, viewFlip, viewCardStyle,
       onDragStart, onDragEnd, onDragOver, onDrop,
-      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, reportNote,
+      openNewNote, openNote, closeModal, saveNote, deleteNote, addCategory, reportNote, onNoteContext, ctxAction,
       openImagePreview, onNewCatBlur, parseVideoEmbed, onVideoPaste,
     }
   }
@@ -863,6 +885,13 @@ body {
   max-height: 120px;
   border-radius: 4px;
 }
+.note-video-iframe {
+  width: 100%;
+  height: 120px;
+  border-radius: 4px;
+  border: none;
+  display: block;
+}
 .pinned-badge {
   font-size: 14px;
 }
@@ -1109,6 +1138,29 @@ body {
   background: #fef2f2;
   color: #c0392b;
   border-color: #fca5a5;
+}
+.ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  padding: 4px 0;
+  min-width: 80px;
+}
+.ctx-item {
+  display: block;
+  width: 100%;
+  padding: 8px 16px;
+  border: none;
+  background: none;
+  font-size: 14px;
+  color: #333;
+  cursor: pointer;
+  text-align: left;
+}
+.ctx-item:hover {
+  background: #f5f5f5;
 }
 
 /* --- 翻页器 --- */
