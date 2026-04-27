@@ -513,7 +513,13 @@ export default {
           body: JSON.stringify({ ...n, authorId }),
         })
         const created = await res.json()
-        notes.value.unshift(created)
+        notes.value.push(created)
+        totalNotes.value += 1
+        // 更新分类计数
+        if (created.categoryId) {
+          const cat = categories.value.find(c => c.id === created.categoryId)
+          if (cat) cat.count = (cat.count || 0) + 1
+        }
       } else {
         const res = await fetch(`${API}/notes/${n.id}`, {
           method: 'PUT',
@@ -551,12 +557,14 @@ export default {
         method: 'DELETE',
         headers: { 'X-Author-Id': authorId },
       })
+      // 本地移除，不重新加载列表
       notes.value = notes.value.filter(n => n.id !== id)
-      if (filterCategory.value === oldCatId) {
-        filterCategory.value = null
-        loadNotes()
+      // 如果当前筛选的分类下已无便签，切回全部分类
+      if (oldCatId && !notes.value.some(n => n.categoryId === oldCatId)) {
+        if (filterCategory.value === oldCatId) filterCategory.value = null
+        categories.value = categories.value.filter(c => c.id !== oldCatId)
+        totalNotes.value -= 1
       }
-      loadCategories()
       closeModal()
     }
 

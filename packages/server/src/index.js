@@ -142,14 +142,14 @@ app.post('/api/notes', async (req, res, next) => {
       categoryId: req.body.categoryId || null,
       color: req.body.color || '#fef08a',
       pinned: !!req.body.pinned,
-      order: notes.length,
+      order: notes.length > 0 ? Math.max(...notes.map(n => n.order ?? 0)) + 1 : 0,
       authorId: req.body.authorId || null,
       reportedCount: 0,
       hidden: false,
       createdAt: now,
       updatedAt: now,
     };
-    notes.unshift(note);
+    notes.push(note);
     await writeJSON(NOTES_FILE, notes);
     res.status(201).json(note);
   } catch (err) {
